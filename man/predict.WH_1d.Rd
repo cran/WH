@@ -11,7 +11,8 @@
 
 \item{newdata}{A vector containing the position of new observations.
 Observations from the fit will automatically be added to this, in the
-adequate order}
+adequate order. Positions should lie on the regular grid of the
+observations; they need not be contiguous.}
 
 \item{...}{Not used}
 }
@@ -21,6 +22,14 @@ prediction.
 }
 \description{
 Extrapolate the model for new observations.
+}
+\details{
+On the observed positions, the prediction is the fit itself. Beyond
+them, the fitted values are continued as a polynomial of degree \code{q - 1},
+and their variance is that of a random walk of order \code{q} started at the
+nearest boundary, with innovations of variance \code{1 / lambda}. Both are
+computed from the fit alone, at a cost linear in the number of new
+positions, and keep their accuracy however far the extrapolation goes.
 }
 \examples{
 

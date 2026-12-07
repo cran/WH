@@ -9,6 +9,10 @@ backsolve_compact_cpp <- function(C, b, transpose = FALSE) {
     .Call(`_WH_backsolve_compact_cpp`, C, b, transpose)
 }
 
+band_inverse_compact_cpp <- function(C) {
+    .Call(`_WH_band_inverse_compact_cpp`, C)
+}
+
 diag_V_compact_cpp <- function(C) {
     .Call(`_WH_diag_V_compact_cpp`, C)
 }
@@ -17,12 +21,16 @@ get_prod_P_y_compact_cpp <- function(y, C_list) {
     .Call(`_WH_get_prod_P_y_compact_cpp`, y, C_list)
 }
 
+diag_V_pred_compact_cpp <- function(R, lambda_P, R_22, ind_fit, new_order) {
+    .Call(`_WH_diag_V_pred_compact_cpp`, R, lambda_P, R_22, ind_fit, new_order)
+}
+
 get_prod_P_K_compact_cpp <- function(K, C_list) {
     .Call(`_WH_get_prod_P_K_compact_cpp`, K, C_list)
 }
 
-submatrix_compact_cpp <- function(C, drop_indices) {
-    .Call(`_WH_submatrix_compact_cpp`, C, drop_indices)
+qr_penalty_new_compact_cpp <- function(n_tot, q, lambda, new_order, band) {
+    .Call(`_WH_qr_penalty_new_compact_cpp`, n_tot, q, lambda, new_order, band)
 }
 
 cholesky_compact_lapack <- function(C, inplace = FALSE) {

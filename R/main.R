@@ -40,6 +40,11 @@
 #' @param verbose Integer between 0 and 3. Control the level of informations
 #'   that will be printed on screen during fitting.
 #' @param ... Additional parameters passed to the smoothing function called.
+#'   Among them, `lambda_start_ratio` (default `0.2`) sets the starting values
+#'   of the selection of two smoothing parameters: the average share of each
+#'   observation in its own fitted value (effective degrees of freedom per
+#'   observation) targeted by the initial smoothing. It should lie strictly
+#'   between 0 and 1.
 #'
 #' @returns An object of class `WH_1d` i.e. a list containing, among other
 #'   things :
@@ -50,6 +55,14 @@
 #' * `edf` The vector/matrix of effective degrees of freedom associated with each observation
 #' * `diagnosis` A data.frame with one row containing the effective degrees of freedom of the model,
 #'   the deviance of the fit as well as the AIC, BIC, GCV and REML criteria
+#' * `convergence` A list describing the convergence of the fit: `converged`
+#'   (logical), `inner` (number of iterations and status of the iterative
+#'   fitting in the maximum likelihood framework) and, when smoothing parameters
+#'   are selected, `outer` (number of evaluations of the criterion, evaluations
+#'   that failed, whether the selected parameters lie at the boundary of the
+#'   search interval, and the convergence code of the optimizer). A warning is
+#'   emitted, whatever `verbose`, when the selection or the fit did not converge
+#'   or when a selected smoothing parameter lies at the boundary.
 #'
 #' @examples
 #'
@@ -77,7 +90,7 @@ WH <- function(d, ec, lambda = NULL, q = 2, criterion, reg, y, wt, verbose = 1, 
 
   # Guess dimension of estimation problem
   target <- if (missing(d)) y else d
-  dims <- if (is.null(dim(target))) 1 else 2
+  dims <- if (is.null(dim(target))) 1 else length(dim(target))
   if (dims > 2) stop("At the moment, WH only handles smoothing in 1 or 2 dimensions, sorry !")
 
   if (missing(reg)) reg <- !missing(y)
@@ -95,7 +108,6 @@ WH <- function(d, ec, lambda = NULL, q = 2, criterion, reg, y, wt, verbose = 1, 
 
         } else {
 
-          if (is.null(dim(d)) || length(dim(d)) != dims) stop("d should be a numeric matrix")
           if (is.null(dim(ec)) || length(dim(ec)) != dims) stop("ec should be a numeric matrix")
           if (any(dim(d) != dim(ec))) stop("Dimensions of d and ec must match")
 
@@ -107,11 +119,7 @@ WH <- function(d, ec, lambda = NULL, q = 2, criterion, reg, y, wt, verbose = 1, 
         stop("Either y or both d and ec required in the regression framework")
       }
     } else {
-      if (dims == 1) {
-        if (!is.numeric(y)) stop("y should be a numeric vector")
-      } else {
-        if (is.null(dim(y)) || length(dim(y)) != 2) stop("y should be a numeric matrix")
-      }
+      if (dims == 1 && !is.numeric(y)) stop("y should be a numeric vector")
     }
     if (missing(wt)) {
       if (!missing(d)) {
@@ -131,16 +139,16 @@ WH <- function(d, ec, lambda = NULL, q = 2, criterion, reg, y, wt, verbose = 1, 
     }
     if (dims == 1) {
       if (is.null(names(y))) {
-        y_names <- seq_along(y)
-        if (verbose > 0) warning("No names found for y, setting names to: ", paste(range(y_names), collapse = " - "))
+        names(y) <- seq_along(y)
+        if (verbose > 0) warning("No names found for y, setting names to: ", paste(range(seq_along(y)), collapse = " - "))
       }
     } else {
       if (is.null(rownames(y))) {
-        rownames(y) <- seq_along(dim(y)[[1]])
+        rownames(y) <- seq_len(nrow(y))
         if (verbose > 0) warning("No names found for y rows, setting names to: ", paste(range(rownames(y)), collapse = " - "))
       }
       if (is.null(colnames(y))) {
-        colnames(y) <- seq_along(dim(y)[[2]])
+        colnames(y) <- seq_len(ncol(y))
         if (verbose > 0) warning("No names found for y columns, setting names to: ", paste(range(colnames(y)), collapse = " - "))
       }
     }
@@ -152,28 +160,37 @@ WH <- function(d, ec, lambda = NULL, q = 2, criterion, reg, y, wt, verbose = 1, 
       if (!is.numeric(ec)) stop("ec should be a numeric vector")
       if (length(d) != length(ec)) stop("Dimensions of d and ec must match")
       if (is.null(names(d))) {
-        d_names <- seq_along(d)
-        if (verbose > 0) warning("No names found for d, setting names to: ", paste(range(d_names), collapse = " - "))
+        names(d) <- seq_along(d)
+        if (verbose > 0) warning("No names found for d, setting names to: ", paste(range(seq_along(d)), collapse = " - "))
       }
     } else {
-      if (is.null(dim(d)) || length(dim(d)) != dims) stop("d should be a numeric matrix")
       if (is.null(dim(ec)) || length(dim(ec)) != dims) stop("ec should be a numeric matrix")
       if (any(dim(d) != dim(ec))) stop("Dimensions of d and ec must match")
       if (is.null(rownames(d))) {
-        rownames(d) <- seq_along(dim(d)[[1]])
+        rownames(d) <- seq_len(nrow(d))
         if (verbose > 0) warning("No names found for d rows, setting names to: ", paste(range(rownames(d)), collapse = " - "))
       }
       if (is.null(colnames(d))) {
-        colnames(d) <- seq_along(dim(d)[[2]])
+        colnames(d) <- seq_len(ncol(d))
         if (verbose > 0) warning("No names found for d columns, setting names to: ", paste(range(colnames(d)), collapse = " - "))
       }
     }
   }
 
+  # Check values of observations and weights
+  if (!missing(d)) check_finite_nonneg(d, "d")
+  if (!missing(ec)) check_finite_nonneg(ec, "ec")
+  if (!missing(d) && !missing(ec) && any(d > 0 & ec == 0)) stop(
+    "ec should be positive wherever d is positive")
+  if (reg) {
+    check_finite_nonneg(wt, "wt")
+    if (any(!is.finite(y[wt > 0]))) stop("y should be finite wherever wt is positive")
+  }
+
   # Check method, criterion and smoothing parameters
   if (!is.null(lambda)) {
     if (length(lambda) > dims) stop(paste0("lambda should be of length ", dims))
-    if (!is.numeric(lambda) || any(lambda < 0)) stop(
+    if (!is.numeric(lambda) || anyNA(lambda) || any(!is.finite(lambda)) || any(lambda < 0)) stop(
       "lambda should only have positive elements")
   }
 
@@ -187,8 +204,11 @@ WH <- function(d, ec, lambda = NULL, q = 2, criterion, reg, y, wt, verbose = 1, 
   # Check penalization order
   if (!is.numeric(q) || length(q) > dims || length(q) == 0 || any(q <= 0) || max(abs(q - round(q))) > .Machine$double.eps ^ 0.5) stop(
     paste0("q should be an integer vector of length ", dims))
+  n_obs <- if (dims == 1) length(target) else dim(target)
+  if (any(n_obs <= rep_len(q, dims))) stop(
+    "Each dimension should contain more than q data points")
   if (any(q > 3) && verbose > 0) warning(
-    "Differences of order q > 3 are not recommanded and may cause numerical instability")
+    "Differences of order q > 3 are not recommended and may cause numerical instability")
 
   # Use the adequate function and arguments
   what <- paste("WH", method, sep = "_")
@@ -211,8 +231,16 @@ WH <- function(d, ec, lambda = NULL, q = 2, criterion, reg, y, wt, verbose = 1, 
 #' @param object An object of class `"WH_1d"` returned by the [WH()] function
 #' @param newdata A vector containing the position of new observations.
 #'   Observations from the fit will automatically be added to this, in the
-#'   adequate order
+#'   adequate order. Positions should lie on the regular grid of the
+#'   observations; they need not be contiguous.
 #' @param ... Not used
+#'
+#' @details On the observed positions, the prediction is the fit itself. Beyond
+#'   them, the fitted values are continued as a polynomial of degree `q - 1`,
+#'   and their variance is that of a random walk of order `q` started at the
+#'   nearest boundary, with innovations of variance `1 / lambda`. Both are
+#'   computed from the fit alone, at a cost linear in the number of new
+#'   positions, and keep their accuracy however far the extrapolation goes.
 #'
 #' @returns An object of class `"WH_1d"` with additional components for model
 #'   prediction.
@@ -226,34 +254,39 @@ WH <- function(d, ec, lambda = NULL, q = 2, criterion, reg, y, wt, verbose = 1, 
 #' @export
 predict.WH_1d <- function(object, newdata = NULL, ...) {
 
-  if (!inherits(object, "WH_1d")) stop("object must be of class WH_1d")
   if (!is.numeric(newdata)) stop("newdata should be a vector containing the names of the predicted values")
 
-  # Requires the following elements from object: lambda, q, wt, tXWz
+  # Requires the following elements from object: lambda, q, wt, R, y_hat, std_y_hat
   data <- as.numeric(names(object$wt))
 
-  n <- length(data)
-  n_tot <-length(newdata)
-  ind_fit <- sum(newdata < min(data)) + seq_len(n)
+  grid <- get_pred_grid(data, newdata)
+  ind_fit <- grid$ind_fit
+  n <- length(ind_fit)
+  n_pred <- c(left = ind_fit[[1]] - 1, right = length(grid$grid) - ind_fit[[n]])
 
-  P <- create_P_compact_cpp(n_tot, object$q)
-  lambda_P <- combine_lambda_P(object$lambda, P)
+  # observed positions: the fit itself; new positions: the random walk of order q from each boundary, on
+  # the observed system only (extrapolate_walk). 2.0.0 solved the extended system instead, whose
+  # conditioning grows with the extension: values off by 98 % and standard errors by 65 % at q = 3 for
+  # 1 000 new positions (dev/audit/point8_predict_qr.R)
+  y_pred <- std_y_pred <- numeric(length(grid$grid))
+  y_pred[ind_fit] <- object$y_hat
+  std_y_pred[ind_fit] <- object$std_y_hat
+  for (side in names(n_pred)[n_pred > 0]) {
+    m <- n_pred[[side]]
+    walk <- extrapolate_walk(boundary_state_1d(object, side), object$lambda, m)
+    rows <- if (side == "right") ind_fit[[n]] + seq_len(m) else rev(seq_len(m))
+    y_pred[rows] <- walk$y
+    std_y_pred[rows] <- sqrt(walk$v)
+  }
 
-  wt <- tXWz <- rep(0, n_tot)
-  wt[ind_fit] <- object$wt
-  tXWz[ind_fit] <- object$tXWz
-
-  fit <- fit_pen_reg(wt, tXWz, lambda_P)
-  diag_V_pred <- diag_V_compact_cpp(fit$R)
-
-  y_pred <- fit$y_hat
-  std_y_pred <- sqrt(diag_V_pred)
-
-  names(y_pred) <- names(std_y_pred) <- newdata
+  y_pred <- y_pred[grid$keep]
+  std_y_pred <- std_y_pred[grid$keep]
+  names(y_pred) <- names(std_y_pred) <- grid$grid[grid$keep]
 
   object$y_pred <- y_pred
   object$std_y_pred <- std_y_pred
-  object$R_pred <- fit$R
+  object$n_pred <- n_pred
+  object$ind_keep <- grid$keep
 
   return(object)
 }
@@ -265,7 +298,9 @@ predict.WH_1d <- function(object, newdata = NULL, ...) {
 #'
 #' @param object An object of class `"WH_2d"` returned by the [WH()] function
 #' @param newdata A list containing two vectors indicating the new observation
-#'   positions
+#'   positions. Observations from the fit will automatically be added to them.
+#'   Positions should lie on the regular grid of the observations; they need
+#'   not be contiguous.
 #' @param ... Not used
 #'
 #' @returns An object of class `"WH_2d"` with additional components for model
@@ -281,42 +316,53 @@ predict.WH_2d <- function(object, newdata = NULL, ...) {
 
   # Requires the following elements from object: lambda, q, wt, tXWz, R, y_hat, std_y_hat
 
-  if (!inherits(object, "WH_2d")) stop("object must be of class WH_2d")
   if (length(newdata) != 2 || !is.numeric(newdata[[1]]) || !is.numeric(newdata[[2]])) stop(
     "newdata should be a list with two elements containing the row names and column names for predicted values")
 
   data <- dimnames(object$wt) |> lapply(as.numeric)
 
   n <- sapply(data, length)
-  n_tot <- sapply(newdata, length)
-  n_inf <- mapply(\(x,y) sum(y < min(x)), data, newdata)
+  grids <- mapply(get_pred_grid, data, newdata, SIMPLIFY = FALSE)
+  n_tot <- sapply(grids, \(g) length(g$grid))
 
   ind_mat <- matrix(seq_len(prod(n_tot)), n_tot[[1]])
-  ind_rows <- list(n_inf[[1]] + seq_len(n[[1]]), n_inf[[2]] + seq_len(n[[2]]))
-  ind_fit <- ind_mat[ind_rows[[1]], ind_rows[[2]]]; dim(ind_fit) <- NULL
+  ind_fit <- ind_mat[grids[[1]]$ind_fit, grids[[2]]$ind_fit]; dim(ind_fit) <- NULL
+  ind_keep <- ind_mat[grids[[1]]$keep, grids[[2]]$keep]; dim(ind_keep) <- NULL
 
-  P <- mapply(create_P_compact_cpp, n_tot, object$q)
+  # SIMPLIFY = FALSE: two compact penalties of the same size would otherwise be bound into one matrix
+  P <- mapply(create_P_compact_cpp, n_tot, object$q, SIMPLIFY = FALSE)
   lambda_P <- list(object$lambda[[1]] * P[[1]], object$lambda[[2]] * P[[2]])
-  P_pred <- combine_P_compact(lambda_P)
-  R_22 <- submatrix_compact_cpp(P_pred, ind_fit) |> cholesky_compact_lapack(inplace = TRUE)
-
-  y_new <- get_y_new_compact(y = object$y_hat, lambda_P, R_22, n_tot, ind_fit)
-  diag_V_pred <- get_diag_V_pred_compact(object$R, lambda_P, R_22, n, n_tot, ind_fit) + diag_V_compact_cpp(R_22)
-
+  # factor of the penalty of the new cells alone, by a band QR of its square root, new cells numbered along the
+  # shorter dimension: far from the observations a Cholesky of the penalty lost cond(P_22) eps (2.1e-3 on the
+  # values, q = 3, 30 durations added to portfolio_LTC). Values and variances come in the order of its rows
+  # a grid inside the observed one has no new cell: the prediction is the fit, and vcov() its block
   y_pred <- std_y_pred <- numeric(prod(n_tot))
   y_pred[ind_fit] <- object$y_hat
-  y_pred[- ind_fit] <- y_new
   std_y_pred[ind_fit] <- object$std_y_hat
-  std_y_pred[- ind_fit] <- sqrt(diag_V_pred)
+  if (length(ind_fit) < prod(n_tot)) {
+    ext <- qr_penalty_new_compact(n_tot, object$q, object$lambda, ind_fit)
+    y_pred[ext$new_order] <- get_y_new_compact(y = object$y_hat, lambda_P, ext$R, n_tot, ind_fit, ext$perm)
+    std_y_pred[ext$new_order] <- sqrt(
+      diag_V_pred_compact_cpp(object$R, lambda_P, ext$R, ind_fit, ext$new_order) + diag_V_compact_cpp(ext$R))
+  } else {
+    ext <- list(R = matrix(0, 1, 0), perm = integer(0))
+  }
+  R_22 <- ext$R
 
-  dim(y_pred) <- dim(std_y_pred) <- n_tot # set dimension for output matrices
-  dimnames(y_pred) <- dimnames(std_y_pred) <- newdata # set names for output matrices
+  y_pred <- y_pred[ind_keep]
+  std_y_pred <- std_y_pred[ind_keep]
+  dim(y_pred) <- dim(std_y_pred) <- unname(sapply(grids, \(g) length(g$keep))) # set dimension for output matrices
+  dimnames(y_pred) <- dimnames(std_y_pred) <- stats::setNames(
+    lapply(grids, \(g) g$grid[g$keep]), names(newdata)) # set names for output matrices
 
   object$y_pred <- y_pred
   object$std_y_pred <- std_y_pred
   object$lambda_P <- lambda_P
   object$R_22 <- R_22
+  object$perm_22 <- ext$perm
   object$ind_fit <- ind_fit
+  object$ind_keep <- ind_keep
+  object$n_tot_pred <- n_tot
 
   return(object)
 }
@@ -346,9 +392,9 @@ predict.WH_2d <- function(object, newdata = NULL, ...) {
 #' @export
 vcov.WH_1d <- function(object, pred = TRUE, ...) {
 
-  pred <- pred && !is.null(object$R_pred)
-  R <- if (pred) object$R_pred else object$R
-  invert_cholesky_compact_lapack(R) |> tcrossprod()
+  V <- invert_cholesky_compact_lapack(object$R) |> tcrossprod()
+  if (!pred || is.null(object$n_pred)) return(V)
+  vcov_pred_1d(object, V)[object$ind_keep, object$ind_keep]
 }
 
 #' Compute variance-covariance matrix of fitted 1D WH model
@@ -375,9 +421,10 @@ vcov.WH_1d <- function(object, pred = TRUE, ...) {
 vcov.WH_2d <- function(object, pred = TRUE, ...) {
 
   pred <- pred && !is.null(object$R_22)
+  if (pred && ncol(object$R_22) == 0) return(stats::vcov(object, pred = FALSE)[object$ind_keep, object$ind_keep])
   if (pred) {
 
-    prod_n_tot <- prod(dim(object$y_pred))
+    prod_n_tot <- prod(object$n_tot_pred)
 
     K <- invert_cholesky_compact_lapack(object$R)
     V_11 <- tcrossprod(K)
@@ -385,19 +432,21 @@ vcov.WH_2d <- function(object, pred = TRUE, ...) {
     K_aug <- numeric(prod_n_tot * prod_n_tot); dim(K_aug) <- rep(prod_n_tot, 2)
     K_aug[object$ind_fit, object$ind_fit] <- K
 
-    P_aux <- get_prod_P_K_compact_cpp(K_aug, object$lambda_P)[- object$ind_fit, object$ind_fit]
+    # R_22 factors the penalty of the new cells in the order perm_22: the blocks are put back in grid order
+    perm <- object$perm_22; back <- order(perm)
+    P_aux <- get_prod_P_K_compact_cpp(K_aug, object$lambda_P)[- object$ind_fit, object$ind_fit][perm, , drop = FALSE]
     A <- backsolve_mat_compact_lapack(object$R_22, backsolve_mat_compact_lapack(object$R_22, P_aux, transpose = TRUE))
     K_22 <- invert_cholesky_compact_lapack(object$R_22)
 
-    V_22 <- tcrossprod(A) + tcrossprod(K_22)
-    V_12 <- - backsolve_mat_compact_lapack(object$R, t(A))
+    V_22 <- (tcrossprod(A) + tcrossprod(K_22))[back, back, drop = FALSE]
+    V_12 <- - backsolve_mat_compact_lapack(object$R, t(A))[, back, drop = FALSE]
 
     V_pred <- K_aug
     V_pred[object$ind_fit, object$ind_fit] <- V_11
     V_pred[object$ind_fit, - object$ind_fit] <- V_12
     V_pred[- object$ind_fit, object$ind_fit] <- t(V_12)
     V_pred[- object$ind_fit, - object$ind_fit] <- V_22
-    V_pred
+    V_pred[object$ind_keep, object$ind_keep]
 
   } else {
     invert_cholesky_compact_lapack(object$R) |> tcrossprod()
@@ -442,13 +491,6 @@ output_to_df <- function(object, dim1 = "x", dim2 = "z") {
     df$res[x_pred %in% x] <- c(object$res)
     df$edf[x_pred %in% x] <- c(object$edf)
 
-    if("ec" %in% names(object) && "d" %in% names(object)) {
-
-      df$ec <- df$d <- NA_real_
-      df$ec[x_pred %in% x] <- c(object$ec)
-      df$d[x_pred %in% x] <- c(object$d)
-    }
-
     df[, c(dim1, intersect(names(object), c("y", "y_hat", "std_y_hat", "res", "edf")))]
 
   } else {
@@ -468,13 +510,6 @@ output_to_df <- function(object, dim1 = "x", dim2 = "z") {
     df$res[df[[dim1]] %in% x & df[[dim2]] %in% z] <- c(object$res)
     df$edf[df[[dim1]] %in% x & df[[dim2]] %in% z] <- c(object$edf)
 
-    if("ec" %in% names(object) && "d" %in% names(object)) {
-
-      df$ec <- df$d <- NA_real_
-      df$ec[df[[dim1]] %in% x & df[[dim2]] %in% z] <- c(object$ec)
-      df$d[df[[dim1]] %in% x & df[[dim2]] %in% z] <- c(object$d)
-    }
-
     df[, c(dim1, dim2, intersect(names(object), c("y", "y_hat", "std_y_hat", "res", "edf")))]
   }
 }
@@ -493,8 +528,6 @@ output_to_df <- function(object, dim1 = "x", dim2 = "z") {
 #'
 #' @export
 print.WH_1d <- function(x, ...) {
-
-  if (!inherits(x, "WH_1d")) stop("x must be of class WH_1d")
 
   cat("An object fitted using the WH function\n")
   cat("Initial data contains", length(x$y), "data points:\n")
@@ -516,8 +549,6 @@ print.WH_1d <- function(x, ...) {
 #'
 #' @export
 print.WH_2d <- function(x, ...) {
-
-  if (!inherits(x, "WH_2d")) stop("x must be of class WH_2d")
 
   cat("An object fitted using the WH function\n")
   cat("Initial data contains", prod(dim(x$y)), "data points:\n")
@@ -553,7 +584,6 @@ print.WH_2d <- function(x, ...) {
 #' @export
 plot.WH_1d <- function(x, what = "fit", trans, ...) {
 
-  if (!inherits(x, "WH_1d")) stop("x must be of class WH_1d")
   whats <- c("fit", "res", "edf")
   if (length(what) != 1 || !(what %in% whats)) stop(
     "what should be one of ", paste(whats, collapse = ", "))
@@ -604,7 +634,6 @@ plot.WH_1d <- function(x, what = "fit", trans, ...) {
 #' @export
 plot.WH_2d <- function(x, what = "y_hat", trans, ...) {
 
-  if (!inherits(x, "WH_2d")) stop("x must be of class WH_2d")
   whats <- c("y_hat", "std_y_hat", "res", "edf")
   if (length(what) != 1 || !(what %in% whats)) stop(
     "what should be one of ", paste(whats, collapse = ", "))
@@ -620,12 +649,13 @@ plot.WH_2d <- function(x, what = "y_hat", trans, ...) {
   graphics::contour(
     z, x, data,
     nlevels = 20,
-    xlab = "x",
-    ylab = "z",
+    xlab = "z", # the second dimension is drawn on the horizontal axis
+    ylab = "x",
     main = switch(
       what,
       y_hat = "log - hazard rate",
       std_y_hat = " standard deviation of log - hazard rate",
+      res = "deviance residuals",
       edf = "degrees of freedom"))
 }
 
@@ -634,12 +664,64 @@ plot.WH_2d <- function(x, what = "y_hat", trans, ...) {
 fit_pen_reg <- function(wt, tXWz, lambda_P) {
 
   lambda_P[nrow(lambda_P), ] <- lambda_P[nrow(lambda_P), ] + wt
-  R <- cholesky_compact_lapack(lambda_P, inplace = TRUE)
+  diag_A <- lambda_P[nrow(lambda_P), ]
+  R <- cholesky_or_singular(lambda_P)
+  # A weighted row determined too loosely for double precision is the same numerical singularity as a
+  # failed factorization (wh_pivot_tol)
+  if (is_numerically_singular(R, wt, diag_A)) stop_singular_system()
   y_hat <- backsolve2(R, tXWz) # O(p ^ 2) cost, much faster than inverting Psi
   dim(y_hat) <- dim(wt)
 
   list(y_hat = y_hat, R = R)
 }
+
+# Test of a numerically singular system A = W + lambda P on its Cholesky factor R (wh_pivot_tol): the
+# smallest 1 / (A_kk Sigma_kk) over the rows of positive weight, Sigma_kk from the selected inverse, which
+# is only computed when the free lower bound w_k / A_kk falls under the tolerance. A ratio that is not a
+# positive number (rounding of Sigma_kk) is a refusal
+is_numerically_singular <- function(R, wt, diag_A) {
+
+  pos <- c(wt) > 0
+  if (!any(pos)) return(TRUE)
+  tol <- wh_pivot_tol * length(diag_A)
+  if (min(wt[pos] / diag_A[pos]) >= tol) return(FALSE)
+  ratio <- 1 / (diag_A[pos] * diag_V_compact_cpp(R)[pos])
+  !isTRUE(min(ratio) >= tol)
+}
+
+# Band Cholesky factor of a system in compact storage, overwritten by its factor. A factorization that fails,
+# or that returns a factor which is not finite, raises the classed condition of a system that cannot be
+# solved: LAPACK builds differ on which of the two a system with infinite or missing entries gets
+cholesky_or_singular <- function(C) {
+
+  if (!all(is.finite(C[nrow(C), ]))) stop_singular_system("not_finite")
+  R <- tryCatch(
+    cholesky_compact_lapack(C, inplace = TRUE),
+    error = function(e) if (grepl("dpbtrf", conditionMessage(e))) NULL else stop(e))
+  if (is.null(R) || !all(is.finite(R[nrow(R), ]))) stop_singular_system()
+  R
+}
+
+stop_singular_system <- function(what = "fit") stop(errorCondition(
+  switch(
+    what,
+    fit = paste(
+      "the penalized system is numerically singular: the weights `wt` (or exposures `ec`) carry too little",
+      "information relative to the penalty for double precision; rescale them or check `lambda`"),
+    extrapolation = paste(
+      "the extrapolation system is numerically singular: `newdata` extends too far from the observations",
+      "for double precision"),
+    start = paste(
+      "the selection of the smoothing parameters cannot start: the penalized system is numerically singular",
+      "at its starting values, the weights `wt` (or exposures `ec`) carry too little information"),
+    not_identified = paste(
+      "the penalized system is singular whatever `lambda`: the positions of positive weight `wt` (or",
+      "exposure `ec`) do not determine the polynomial trend that the penalty leaves free (degree below `q`",
+      "in each dimension); observe more distinct positions, or lower `q`"),
+    not_finite = paste(
+      "the penalized system is not finite: the weights of the iterative fit overflowed; check the scale of",
+      "`d` and `ec`, and the starting values if any were supplied")),
+  class = "wh_singular_system", call = NULL))
 
 fit_WH_fixed_lambda_reg <- function(y, wt, tXWz, lambda_P, q, lambda) {
 
@@ -673,8 +755,10 @@ get_valid_beta <- function(y_hat, new_y_hat, d, off, q, lambda, counter, verbose
     pen <- sum(lambda * RESS)
 
     dev_pen <- dev + pen
+    if (step_factor == 1) full_step_dev_pen <- dev_pen
 
-    valid_candidate <- counter == 1 || !step_halving || dev_pen <= old_dev_pen
+    # a candidate whose penalized deviance is not a number (overflow of exp) is not an improvement
+    valid_candidate <- counter == 1 || !step_halving || isTRUE(dev_pen <= old_dev_pen)
 
     if (verbose > 1) print_fit_infos(
       "PIRLS", lambda, counter, "penalized deviance", dev_pen, old_dev_pen,
@@ -682,12 +766,13 @@ get_valid_beta <- function(y_hat, new_y_hat, d, off, q, lambda, counter, verbose
 
     if (!valid_candidate) step_factor <- 2 * step_factor
   }
-  if (verbose > 0) {
-    if (step_factor >= halving_tr) message(paste0(
-      "PIRLS step divider reached ", halving_tr, ". Reverting to initial parameter estimate"))
-    if (!valid_candidate) warning("PIRLS failed to improve penalized deviance")
-  }
-  list(y_hat = y_hat_candidate, new_wt = new_wt, res = res, dev = dev, RESS = RESS, pen = pen, dev_pen = dev_pen)
+  # No fraction of the step down to 1 / halving_tr decreased the penalized deviance: the previous estimate is
+  # returned, with the rise of the full step that was refused (the caller tells rounding from failure)
+  reverted <- counter > 1 && step_factor >= halving_tr
+  if (verbose > 0 && reverted) message(paste0(
+    "PIRLS step divider reached ", halving_tr, ". Reverting to initial parameter estimate"))
+  list(y_hat = y_hat_candidate, new_wt = new_wt, res = res, dev = dev, RESS = RESS, pen = pen, dev_pen = dev_pen,
+       reverted = reverted, rise = if (reverted) full_step_dev_pen - old_dev_pen else 0)
 }
 
 fit_WH_fixed_lambda_ml <- function(d, off, lambda_P, q, lambda, verbose, tol_dev, eta_start, step_halving) {
@@ -720,12 +805,23 @@ fit_WH_fixed_lambda_ml <- function(d, off, lambda_P, q, lambda, verbose, tol_dev
     new_wt <- valid_beta$new_wt
     dev_pen <- valid_beta$dev_pen
 
-    cond <- old_dev_pen - dev_pen >= tol_dev * old_dev_pen
+    # the rounding floor lets an exactly null penalized deviance (exact fit) converge
+    tol_abs <- tol_dev * old_dev_pen + wh_dev_floor_rel * sum(d)
+    # After a step that could not be shortened into an improvement, the estimate is unchanged and iterating
+    # again would repeat the same step. The fit has converged if the refused rise is itself negligible (a
+    # step at the precision of the solve around the optimum: 8 of the 1229 steps of the reference fits, rises
+    # of 1e-16 to 1e-14 in relative terms); otherwise it has stalled short of its criterion. The rise is
+    # measured against the scale of the terms of the deviance, sum(d), as well as against the deviance,
+    # which is null on an exact fit
+    stalled <- valid_beta$reverted && !isTRUE(valid_beta$rise < tol_abs + tol_dev * sum(d))
+    converged <- counter > 1 && !stalled && (valid_beta$reverted || old_dev_pen - dev_pen < tol_abs)
+    cond <- !converged && !stalled && counter < wh_max_iter
   }
   if (verbose > 0) print_fit_infos("PIRLS", lambda, counter, "penalized deviance", dev_pen, old_dev_pen, final = TRUE)
 
   list(wt = wt, tXWz = tXWz, z = z, y_hat = y_hat, R = fit$R,
-       res = valid_beta$res, dev = valid_beta$dev, RESS = valid_beta$RESS, pen = valid_beta$pen)
+       res = valid_beta$res, dev = valid_beta$dev, RESS = valid_beta$RESS, pen = valid_beta$pen,
+       iterations = counter, converged = converged, stalled = stalled)
 }
 
 # Main functions----
@@ -752,11 +848,12 @@ WH_fixed_lambda <- function(
 
   which_pos <- if (reg) which(wt != 0) else which(ec != 0) # indices of observation with non-zero weight
   n_pos <- length(which_pos) # number of observations with non-zero weight
+  check_identifiable(if (reg) wt != 0 else ec != 0, n, q)
 
   if (reg) {
 
     fit <- fit_WH_fixed_lambda_reg(
-      y = y, wt = wt, tXWz = wt * y, lambda_P = lambda_P, q = q, lambda = lambda)
+      y = y, wt = wt, tXWz = get_tXWz_reg(y, wt), lambda_P = lambda_P, q = q, lambda = lambda)
     z <- y
 
   } else {
@@ -772,6 +869,11 @@ WH_fixed_lambda <- function(
   }
 
   res <- fit$res
+  inner <- if (reg) list(iterations = 0, converged = TRUE) else list(iterations = fit$iterations, converged = fit$converged)
+  if (!inner$converged) warning(if (fit$stalled) paste0(
+    "PIRLS found no step decreasing the penalized deviance at iteration ", fit$iterations,
+    " and returned its previous estimate, without meeting its convergence criterion") else paste0(
+    "PIRLS stopped after ", wh_max_iter, " iterations without meeting its convergence criterion"))
 
   diag_V <- diag_V_compact_cpp(fit$R)
   l_sat <- if (reg) get_l_sat(n = n_pos) else 0
@@ -794,15 +896,20 @@ WH_fixed_lambda <- function(
 
   } else {
 
+    # The output matrices never carry names on dim(), as predict(): names(dim(d)) given by the user would
+    # otherwise survive or not depending on the path (t() of R <= 4.6 drops them when the outer
+    # selection transposes the data, t() of R-devel keeps them). dim<- drops the dimnames, hence out_dimnames.
+    out_dim <- unname(dim(y)); out_dimnames <- dimnames(y)
     dim(y_hat) <- dim(std_y_hat) <- dim(res) <- dim(edf) <-
-      dim(wt) <- dim(z) <- dim(y) # set dimensions for output matrices
+      dim(wt) <- dim(z) <- dim(y) <- out_dim # set dimensions for output matrices
     dimnames(y_hat) <- dimnames(std_y_hat) <- dimnames(res) <- dimnames(edf) <-
-      dimnames(wt) <- dimnames(z) <- dimnames(y) # set names for output matrices
+      dimnames(wt) <- dimnames(z) <- dimnames(y) <- out_dimnames # set names for output matrices
   }
 
   out <- list(
     y = y, y_hat = y_hat, std_y_hat = std_y_hat, res = res, edf = edf, diagnosis = diagnosis,
-    wt = wt, tXWz = fit$tXWz, R = fit$R, lambda = lambda, q = q)
+    wt = wt, tXWz = fit$tXWz, R = fit$R, lambda = lambda, q = q,
+    convergence = list(converged = inner$converged, inner = inner, outer = NULL))
   class(out) <- if (dims == 1) "WH_1d" else "WH_2d"
 
   return(out)
@@ -836,6 +943,10 @@ WH_outer <- function(
     q <- rev(q)
   }
 
+  if (!is.numeric(lambda_start_ratio) || length(lambda_start_ratio) != 1 || is.na(lambda_start_ratio) ||
+      lambda_start_ratio <= 0 || lambda_start_ratio >= 1) stop(
+        "lambda_start_ratio should be a number strictly between 0 and 1")
+
   criterion_display <- if (criterion == "REML" & !reg) "LAML" else criterion
   eta_start <- NULL
 
@@ -846,27 +957,25 @@ WH_outer <- function(
 
   which_pos <- if (reg) which(wt != 0) else which(ec != 0) # indices of observation with non-zero weights
   n_pos <- length(which_pos) # number of observations with non-zero weight
+  check_identifiable(if (reg) wt != 0 else ec != 0, n, q)
 
   if (reg) {
-    tXWz <- wt * y
+    tXWz <- get_tXWz_reg(y, wt)
   } else {
     off <- ifelse(ec == 0, - Inf, log(ec))
   }
 
   if (is.null(lambda) && dims == 2) {
 
-    diag_P <- if (dims == 1) {
-      P[nrow(P), ]
-    } else {
-      diag_P1 <- P[[1]][nrow(P[[1]]), ]
-      diag_P2 <- P[[2]][nrow(P[[2]]), ]
-      list(rep(diag_P1, n[[2]]), rep(diag_P2, each = n[[1]]))
-    }
+    diag_P1 <- P[[1]][nrow(P[[1]]), ]
+    diag_P2 <- P[[2]][nrow(P[[2]]), ]
+    diag_P <- list(rep(diag_P1, n[[2]]), rep(diag_P2, each = n[[1]]))
     if (!reg) wt <- exp(init_y_hat(d, off) + off)
     lambda <- find_starting_lambda(wt = wt, diag_P = diag_P, lambda_start_ratio)
   }
 
   counter_outer <- 0
+  n_failed <- 0
   old_score <- Inf
   cond <- TRUE
   lambda_track <- list()
@@ -880,18 +989,28 @@ WH_outer <- function(
 
     lambda_P <- combine_lambda_P(lambda, P)
 
-    if (reg) {
-
-      fit <- fit_WH_fixed_lambda_reg(
-        y = y, wt = wt, tXWz = tXWz, lambda_P = lambda_P, q = q, lambda = lambda)
-
-    } else {
-
-      fit <- fit_WH_fixed_lambda_ml(
-        d = d, off = off, lambda_P = lambda_P, q = q, lambda = lambda,
-        verbose = verbose - 1, tol_dev = tol_dev, eta_start = eta_start, step_halving = step_halving[[2]])
-      eta_start <<- fit$y_hat  # update starting parameters (globally)
+    # An extreme lambda may make W + lambda P numerically singular: fit_pen_reg then refuses the system,
+    # and this evaluation scores Inf so that the optimizer moves back
+    fit <- tryCatch(
+      if (reg) {
+        fit_WH_fixed_lambda_reg(
+          y = y, wt = wt, tXWz = tXWz, lambda_P = lambda_P, q = q, lambda = lambda)
+      } else {
+        fit_WH_fixed_lambda_ml(
+          d = d, off = off, lambda_P = lambda_P, q = q, lambda = lambda,
+          verbose = verbose - 1, tol_dev = tol_dev, eta_start = eta_start, step_halving = step_halving[[2]])
+      },
+      wh_singular_system = function(e) NULL)
+    if (is.null(fit)) {
+      # Nelder-Mead cannot start from a refused system: optim() would stop on its own error
+      # ("function cannot be evaluated at initial parameters")
+      if (dims == 2 && counter_outer == 1) stop_singular_system("start")
+      n_failed <<- n_failed + 1
+      if (verbose > 1) cat("Iteration", counter_outer, ": numerically singular system, criterion set to Inf\n")
+      # stats::optimize would itself replace Inf by the largest double, with a warning
+      return(if (dims == 1) .Machine$double.xmax else Inf)
     }
+    if (!reg) eta_start <<- fit$y_hat  # update starting parameters (globally)
     l_sat <- if (reg) get_l_sat(n = n_pos) else 0
 
     if (criterion != "REML") sum_edf <- get_edf_tot(R = fit$R, wt = fit$wt) # effective degrees of freedom
@@ -908,11 +1027,17 @@ WH_outer <- function(
   }
 
   # Call the optimization process to find the optimal smoothing parameter
-  lambda <- if (dims == 1) {
-    exp(stats::optimize(f = WH_outer_aux, interval = c(- 6, 12) * log(10))$minimum) # Brent (1973) algorithm
+  if (dims == 1) {
+    log_lambda <- stats::optimize(f = WH_outer_aux, interval = wh_log_lambda_interval)$minimum # Brent (1973) algorithm
+    code <- 0L
   } else {
-    exp(stats::optim(par = log(lambda), fn = WH_outer_aux, control = list(reltol = tol_crit))$par) # Nelder and Mead (1965) algorithm
+    opt <- stats::optim(par = log(lambda), fn = WH_outer_aux, control = list(reltol = tol_crit)) # Nelder and Mead (1965) algorithm
+    log_lambda <- opt$par
+    code <- opt$convergence
   }
+  lambda <- exp(log_lambda)
+  at_lower <- any(log_lambda <= wh_log_lambda_interval[[1]] + wh_edge_tol)
+  at_upper <- any(log_lambda >= wh_log_lambda_interval[[2]] - wh_edge_tol)
 
   if (auto_transpose) {
     if (reg) {
@@ -935,6 +1060,20 @@ WH_outer <- function(
   # Print summary of the optimization process
   if (verbose > 0) print_fit_infos("Outer", lambda, counter_outer, criterion_display, out$diagnosis[[criterion]], final = TRUE)
 
+  # Report the selections the optimizer cannot vouch for, whatever verbose
+  lambda_display <- paste(format(lambda, digits = 3), collapse = ", ")
+  if (at_upper) warning(
+    "Selected smoothing parameter (", lambda_display, ") at the upper boundary of the search interval ",
+    "[1e-6, 1e12]: the fit is close to the polynomial left unpenalized by the differences of order q")
+  if (at_lower) warning(
+    "Selected smoothing parameter (", lambda_display, ") at the lower boundary of the search interval ",
+    "[1e-6, 1e12]: the fit is close to the observations themselves, with almost no smoothing")
+  if (code != 0) warning(
+    "The Nelder-Mead optimization of the smoothing parameters did not converge (convergence code ", code, ")")
+
+  out$convergence$outer <- list(evaluations = counter_outer, failed_evaluations = n_failed,
+                                boundary = at_lower || at_upper, code = code)
+  out$convergence$converged <- out$convergence$inner$converged && code == 0
   out$lambda_track <- lambda_track
   return(out)
 }

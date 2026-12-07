@@ -2,7 +2,7 @@
 knitr::opts_chunk$set(
   collapse = TRUE,
   comment = "",
-  fig.width = 10, 
+  fig.width = 10,
   fig.asp = 0.618,
   fig.align = "center",
   out.width = "100%"
